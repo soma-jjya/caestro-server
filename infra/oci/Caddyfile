@@ -1,0 +1,19 @@
+# API 주소 → app-a / app-b. 주소는 .env 의 API_HOST 로 준다(리허설: api-oci.peakpic.app, 전환 뒤: api.peakpic.app).
+# Cloudflare 프록시(주황 구름) 뒤에 둘 때는 Cloudflare SSL 모드를 Full(strict) 로.
+{$API_HOST} {
+	reverse_proxy app-a:8080 app-b:8080 {
+		lb_policy least_conn
+		health_uri /actuator/health/readiness
+		health_interval 5s
+		fail_duration 30s
+		# WebSocket(시그널링)은 그대로 통과. 오래 붙어 있는 연결이라 타임아웃을 두지 않는다
+		transport http {
+			read_timeout 0
+		}
+	}
+}
+
+# 축제 전용 런타임을 띄웠을 때만 쓴다(축제 슬러그마다 한 줄)
+# b2b-yuja.peakpic.app {
+# 	reverse_proxy festival:8080
+# }
