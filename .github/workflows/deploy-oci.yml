@@ -1,0 +1,70 @@
+name: Deploy (OCI)
+
+# OCI VM 배포 (#297). 전환 전까지는 수동 실행만 한다 — main 자동 배포(deploy.yml, AWS)는 그대로 둔다.
+# arm64 러너에서 이미지를 만들어 SSH 로 VM 에 올리고(레지스트리 없음), infra/oci/deploy.sh 가 앱을 한 대씩 교체한다.
+# 운영 설정 · 비밀값은 이미지에 넣지 않는다. VM 의 secrets/application-oci.yml 과 .env 가 기동 때 준다.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "배포할 브랜치 · 태그 · 커밋 (비우면 실행한 브랜치)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-oci
+  cancel-in-progress: false
+
+env:
+  IMAGE: peakpic-app
+  REMOTE_DIR: /opt/peakpic/oci
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04-arm   # VM 이 arm64(Ampere A1)라 같은 구조의 러너에서 그대로 빌드한다
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Resolve image tag
+        id: tag
+        run: echo "sha=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.sha }}
+          cache-from: type=gha,scope=oci
+          cache-to: type=gha,scope=oci,mode=max
+
+      # 호스트 키를 Secret 으로 고정한다(처음 보는 호스트를 그대로 믿지 않는다)
+      - name: Prepare SSH
+        env:
+          OCI_SSH_KEY: ${{ secrets.OCI_SSH_KEY }}
+          OCI_KNOWN_HOSTS: ${{ secrets.OCI_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$OCI_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$OCI_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Upload image to the VM
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          TAG: ${{ steps.tag.outputs.sha }}
+        run: docker save "$IMAGE:$TAG" | gzip | ssh -i ~/.ssh/deploy "ubuntu@$OCI_HOST" 'gunzip | docker load'
+
+      - name: Roll the app one at a time
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          TAG: ${{ steps.tag.outputs.sha }}
+        run: ssh -i ~/.ssh/deploy "ubuntu@$OCI_HOST" "cd $REMOTE_DIR && ./deploy.sh $TAG" | tee -a "$GITHUB_STEP_SUMMARY"

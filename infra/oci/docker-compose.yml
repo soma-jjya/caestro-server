@@ -1,0 +1,138 @@
+# OCI A1 VM 1대에 운영 전체를 올리는 구성 초안.
+# 지금 VM 은 1 OCPU · 6GB(오사카 A1 자리 부족으로 작게 시작). 아래 mem_limit 은 6GB 기준이고,
+# 4 OCPU · 24GB 로 키우면 괄호 안 값으로 올린다.
+# 실행: cd /opt/peakpic && docker compose up -d   (값은 .env 와 secrets/ 에, 둘 다 커밋 금지)
+# 배포: 앱만 한 대씩 교체한다 → ./deploy.sh (app-a 교체·준비 확인 → app-b 교체). mysql·valkey 는 배포 대상이 아니다.
+name: peakpic
+
+x-app: &app
+  image: ${APP_IMAGE}                       # arm64 이미지(ghcr 또는 OCI Registry), 태그는 커밋 SHA
+  restart: always
+  environment:
+    # 프로필은 oci 하나만 켠다(prod 를 켜면 AWS Secrets Manager 를 읽으려다 실패한다).
+    # 앱 설정 · 비밀값은 secrets/application-oci.yml, 인프라 연결값은 아래 환경 변수(.env 에서 채움)로 준다.
+    SPRING_PROFILES_ACTIVE: oci
+    JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=70.0
+    SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/peakpic?serverTimezone=UTC&characterEncoding=UTF-8
+    SPRING_DATASOURCE_USERNAME: peakpic
+    SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD}
+    SPRING_DATA_REDIS_URL: redis://:${VALKEY_PASSWORD}@valkey:6379
+    SPRING_CLOUD_AWS_REGION_STATIC: ap-osaka-1
+    SPRING_CLOUD_AWS_CREDENTIALS_ACCESS_KEY: ${S3_ACCESS_KEY}
+    SPRING_CLOUD_AWS_CREDENTIALS_SECRET_KEY: ${S3_SECRET_KEY}
+    SPRING_CLOUD_AWS_S3_ENDPOINT: ${S3_ENDPOINT}   # https://<namespace>.compat.objectstorage.<region>.oraclecloud.com
+    SPRING_CLOUD_AWS_S3_PATH_STYLE_ACCESS_ENABLED: "true"
+    FILL_IMAGE_STORE: s3
+    FILL_S3_BUCKET: peakpic-fill-images
+    SUPPORT_ATTACHMENT_STORE: s3
+    CATALOG_ASSET_STORE: s3
+    CATALOG_S3_BUCKET: peakpic-catalog-assets
+    # 사진 · 그림 주소의 호스트. 리허설 동안은 연습 주소, 전환 뒤에는 api.peakpic.app (.env 의 API_HOST 를 따른다)
+    FILL_PUBLIC_BASE_URL: https://${API_HOST:-api-oci.peakpic.app}
+    CATALOG_PUBLIC_BASE_URL: https://${API_HOST:-api-oci.peakpic.app}
+    SUPPORT_PUBLIC_BASE_URL: https://${API_HOST:-api-oci.peakpic.app}
+  volumes:
+    - ./secrets/application-oci.yml:/app/config/application-oci.yml:ro   # 스프링이 작업 폴더의 config/ 를 자동으로 읽는다
+    - ./secrets/application-oci.properties:/app/config/application-oci.properties:ro   # Secrets Manager 에 있던 비밀값(secret-to-properties.py 로 만든다)
+  depends_on:
+    mysql: { condition: service_healthy }
+    valkey: { condition: service_healthy }
+  mem_limit: 1g                             # (24GB: 3g)
+  stop_grace_period: 40s                    # 종료 신호 뒤 세션 정리(드레인) 시간
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health/readiness"]
+    interval: 10s
+    timeout: 3s
+    retries: 12
+  networks: [internal]
+
+services:
+  caddy:                                    # HTTPS 종단 + app-a/app-b 로 나눠 줌(AWS ALB 역할)
+    image: caddy:2
+    restart: always
+    ports: ["80:80", "443:443"]
+    environment:
+      API_HOST: ${API_HOST:-api-oci.peakpic.app}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    mem_limit: 128m
+    networks: [internal]
+
+  app-a: *app
+  app-b: *app
+
+  valkey:                                   # Redis 호환. pub/sub · 연결 상태 · Streams · 레이트 리밋
+    image: valkey/valkey:8
+    restart: always
+    command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "everysec",
+              "--requirepass", "${VALKEY_PASSWORD}", "--maxmemory", "384mb", "--maxmemory-policy", "noeviction"]
+    volumes: [valkey-data:/data]
+    mem_limit: 512m                         # (24GB: 2g, maxmemory 1536mb)
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a \"$$VALKEY_PASSWORD\" ping | grep PONG"]
+      interval: 10s
+    environment: { VALKEY_PASSWORD: "${VALKEY_PASSWORD}" }
+    networks: [internal]                    # 포트를 밖으로 열지 않는다
+
+  mysql:                                    # 홈 리전에 MySQL HeatWave 무료가 있으면 이 서비스를 빼고 그쪽 주소를 쓴다
+    image: mysql:8.0
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD}"
+      MYSQL_DATABASE: peakpic                # 운영 DB 이름과 같게
+      MYSQL_USER: peakpic
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD}"
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--innodb-buffer-pool-size=768M"]
+    volumes: [mysql-data:/var/lib/mysql]
+    mem_limit: 1536m                        # (24GB: 4g, buffer pool 2G)
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+    networks: [internal]                    # 포트를 밖으로 열지 않는다
+
+  coturn:                                   # 미러링 P2P 가 막힐 때(약 3%) 쓰는 TURN 중계
+    image: coturn/coturn:4.6
+    restart: always
+    network_mode: host                      # UDP 중계 포트 범위 때문에 host 네트워크
+    volumes: [./turnserver.conf:/etc/coturn/turnserver.conf:ro]
+    mem_limit: 128m
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: always
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
+    mem_limit: 512m                         # (24GB: 1g)
+    networks: [internal]
+
+  grafana:                                  # 밖에 열지 않고 SSH 터널로만 본다(ssh -L 3000:localhost:3000)
+    image: grafana/grafana:11.2.0
+    restart: always
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ../monitoring/dashboards:/var/lib/grafana/dashboards:ro
+    mem_limit: 256m
+    networks: [internal]
+
+  # 축제 전용 런타임(peakpic-b2b-server). 큰 축제가 있을 때만: docker compose --profile festival up -d festival
+  festival:
+    image: ${FESTIVAL_IMAGE:-}
+    profiles: ["festival"]
+    restart: always
+    env_file: ./secrets/festival.env
+    mem_limit: 3g
+    networks: [internal]
+
+volumes:
+  caddy-data:
+  valkey-data:
+  mysql-data:
+  prometheus-data:
+  grafana-data:
+
+networks:
+  internal:

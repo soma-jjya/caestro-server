@@ -1,0 +1,24 @@
+# VM 의 /opt/peakpic/oci/secrets/application-oci.yml 로 두고 값을 채운다(chmod 600, 커밋 금지).
+# 내용 = 운영 application-prod.yml 에서 spring.config.import(Secrets Manager) 줄을 뺀 것
+#      + Secrets Manager(peakpic/prod/app)에 있던 비밀값 7개.
+# DB · Redis · 저장소 연결값은 여기 적지 않는다(docker-compose.yml 의 환경 변수가 덮어쓴다).
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+    show-sql: false
+
+# --- 운영 application-prod.yml 의 나머지 항목을 그대로 옮긴다(kakao · google · apple · jwt 만료 · springdoc ·
+#     management · metrics.token · turn.host/ttl · push.enabled · push.fcm.project-id · catalog.migrate-legacy) ---
+
+# --- Secrets Manager 에 있던 비밀값 (값은 채팅 · 이슈 · git 에 붙이지 않는다) ---
+# jwt.access-secret, jwt.refresh-secret
+# kakao.client-secret, google.client-secret
+# turn.secret
+# push.fcm.service-account-json
+# (spring.datasource.password 는 .env 의 MYSQL_PASSWORD 가 대신한다)
