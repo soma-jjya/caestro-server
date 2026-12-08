@@ -57,7 +57,7 @@ AI·SW 마에스트로 AWS 지원 종료에 맞춰 운영을 OCI Always Free 로
 - [ ] 쓰기 멈추는 시간(점검 공지) 정하기 — 새벽
 - [ ] MySQL: `mysqldump --single-transaction --routines` → VM 의 mysql 로 복원 → 행 수 비교
 - [ ] 사진: `rclone sync` S3 → OCI 버킷 → 개수 · 용량 비교
-- [ ] Redis: 연결 상태는 옮기지 않아도 됨(재연결로 복구). 남은 알림 Streams 는 이전 전에 비워지는지 확인
+- [x] Redis: 리프레시 토큰(`refresh:*`) · 탈퇴 표시(`withdrawn:*`)는 옮겨야 로그인이 유지된다(`redis-copy.py`). 연결 상태 · 알림 Streams 는 옮기지 않는다
 
 ### 5. 전환
 - [ ] Cloudflare DNS TTL 을 미리 짧게 → `api` 레코드를 VM 공인 IP 로
@@ -65,15 +65,34 @@ AI·SW 마에스트로 AWS 지원 종료에 맞춰 운영을 OCI Always Free 로
 - [ ] TURN: 앱이 받는 turn.host 를 새 주소로, 다른 통신망끼리 연결 확인
 
 ### 6. 백업 · 감시
-- [ ] 매일 03:00 `mysqldump | gzip` → `peakpic-backups` 업로드(cron), 7일 보관
+- [x] 매일 03:00 `backup-db.sh`(cron `0 18 * * *` UTC) → `peakpic-backups`, 7일 보관
 - [ ] 부팅 볼륨 백업 정책(무료 백업 5개 한도 안)
 - [ ] 인스턴스 "자동 재시작"(가용성 설정) 켜기, 컨테이너 `restart: always`
-- [ ] Prometheus 대상 주소를 컨테이너 이름(app-a:8080, app-b:8080)으로
+- [x] Prometheus 대상 주소를 컨테이너 이름(app-a:8080, app-b:8080)으로(`prometheus.yml`, 토큰은 `make-metrics-token.sh`)
 
 ### 7. AWS 정리 (전환 확인 뒤)
 - [ ] 축제 전용 런타임 · 모니터링 EC2 · ALB · ASG · RDS · ElastiCache · NAT · EIP(coturn)
 - [ ] S3 버킷(백업 받은 뒤) · CloudFront · ECR · Secrets Manager(삭제 예약) · CloudWatch 알람 · Lambda(알람 분석)
 - [ ] Billing 에서 남은 과금 0 확인
+
+## 전환 순서서 (새벽 5시 전후, 멈추는 시간 약 3분)
+
+미리 확인: 최근 14일 04~06시(한국 시간)에는 미러링 연결이 한 번도 없었고 요청이 가장 적다. 정리 배치(13~15시) · 09시 알림 · OCI 백업(03시)과 겹치지 않는다.
+
+| 때 | 어디서 | 할 일 |
+|---|---|---|
+| 전날 | Cloudflare | `api` 레코드 TTL 을 1분으로 |
+| 전날 | Mac → VM | 리허설 한 번: `./cutover-mac.sh` → VM `./cutover-vm.sh rehearsal` → `smoke.py` |
+| 10분 전 | Mac → VM | 사진 미리: `./cutover-mac.sh photos` → VM `./cutover-vm.sh photos` |
+| **0** | AWS 콘솔 | 오토스케일링 그룹 최소 · 원하는 용량 0 → 대상 그룹에 정상 대상이 없어질 때까지 기다림 (여기부터 멈춤) |
+| 바로 | Cloudflare | `api` 를 A 레코드 = VM 공인 IP, DNS only(회색 구름) 로 |
+| 바로 | Mac | `./cutover-mac.sh data` (DB 덤프 · 행 수 · Redis 로그인 정보 → VM) |
+| 이어서 | VM | `SKIP_PHOTOS=1 ./cutover-vm.sh final` (복원 · 행 수 대조 · 운영 주소 · 푸시 켬 · 앱 기동) — "끝 (final)" 이 나오면 서비스 재개 |
+| 확인 | Mac | `smoke.py` · `turn-check.py` · `ws-check.py` 를 `https://api.peakpic.app` 으로, 실기기로 로그인 유지 · 미러링 · 푸시 |
+
+되돌리기(문제가 있을 때): Cloudflare `api` 를 원래 CNAME(ALB)으로 → 오토스케일링 그룹 용량을 원래대로. 그 사이 OCI 에 쌓인 데이터는 버린다(새벽이라 거의 없음). VM 의 `.env.before-cutover` · `secrets/application-oci.yml.before-cutover` 가 전환 전 설정이다.
+
+전환 뒤 할 일: main 병합 시 AWS 로 가는 자동 배포(`deploy.yml`)를 끄고 `deploy-oci.yml` 을 기본으로, AWS 알람 · 알람 분석 Lambda 를 대신할 알림, 임시 IAM 정책 3개(`oci-migration-*`) 삭제, VM 의 `~/.oci` API 키 삭제.
 
 ## 위험과 받아들인 것
 - VM 1대라 VM 자체가 멈추면 전체가 멈춘다. 대신 DB 백업은 VM 바깥(Object Storage)에 둔다.
