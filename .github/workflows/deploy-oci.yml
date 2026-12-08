@@ -1,9 +1,11 @@
-name: Deploy (OCI)
+name: Deploy
 
-# OCI VM 배포 (#297). 전환 전까지는 수동 실행만 한다 — main 자동 배포(deploy.yml, AWS)는 그대로 둔다.
+# OCI VM 배포 (#297). main push(= PR 병합) 시 자동 배포하고, 손으로도 실행할 수 있다(운영은 2026-12-08 부터 OCI).
 # arm64 러너에서 이미지를 만들어 SSH 로 VM 에 올리고(레지스트리 없음), infra/oci/deploy.sh 가 앱을 한 대씩 교체한다.
 # 운영 설정 · 비밀값은 이미지에 넣지 않는다. VM 의 secrets/application-oci.yml 과 .env 가 기동 때 준다.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       ref:
@@ -21,6 +23,8 @@ concurrency:
 env:
   IMAGE: peakpic-app
   REMOTE_DIR: /opt/peakpic/oci
+  # 비어 있으면(시크릿 미설정) 알림 스텝이 자동 skip 된다.
+  DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 
 jobs:
   deploy:
@@ -68,3 +72,25 @@ jobs:
           OCI_HOST: ${{ secrets.OCI_HOST }}
           TAG: ${{ steps.tag.outputs.sha }}
         run: ssh -i ~/.ssh/deploy "ubuntu@$OCI_HOST" "cd $REMOTE_DIR && ./deploy.sh $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # deploy.sh 는 두 대가 모두 준비된 뒤에 끝나므로, 여기서 성공이면 새 버전이 이미 서비스 중이다.
+      # 알림 실패가 배포를 막지 않도록 continue-on-error.
+      - name: Notify deploy result (Discord)
+        if: always() && env.DISCORD_WEBHOOK_URL != ''
+        continue-on-error: true
+        env:
+          JOB_STATUS: ${{ job.status }}
+          TAG: ${{ steps.tag.outputs.sha }}
+        run: |
+          if [ "$JOB_STATUS" = "success" ]; then
+            TITLE="✅ 배포 완료 · 앱 (B2C)"; COLOR=3066993
+            NOTE="앱 2대를 한 대씩 새 버전으로 바꿨고, 둘 다 준비 상태예요."
+          else
+            TITLE="❌ 배포 실패 · 앱 (B2C)"; COLOR=15158332
+            NOTE="빌드 · 올리기 · 교체 중 실패했어요. 교체 중 실패면 그 한 대는 이전 버전으로 되돌아가요. 실행 로그를 확인하세요."
+          fi
+          jq -n --arg t "$TITLE" --arg d "$NOTE" --argjson c "$COLOR" \
+            --arg commit "[\`${GITHUB_SHA:0:7}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) $(git log -1 --pretty=%s)" \
+            --arg actor "$GITHUB_ACTOR" --arg run "[열기](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" --arg tag "${TAG:-태그 없음}" \
+            '{embeds:[{title:$t,description:$d,color:$c,fields:[{name:"커밋",value:$commit},{name:"배포한 사람",value:$actor,inline:true},{name:"실행 로그",value:$run,inline:true}],footer:{text:("OCI · " + $tag)}}]}' \
+            | curl -sf -H "Content-Type: application/json" -X POST "$DISCORD_WEBHOOK_URL" -d @-
