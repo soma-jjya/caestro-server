@@ -84,15 +84,39 @@ AI·SW 마에스트로 AWS 지원 종료에 맞춰 운영을 OCI Always Free 로
 | 전날 | Cloudflare | `api` 레코드 TTL 을 1분으로 |
 | 전날 | Mac → VM | 리허설 한 번: `./cutover-mac.sh` → VM `./cutover-vm.sh rehearsal` → `smoke.py` |
 | 10분 전 | Mac → VM | 사진 미리: `./cutover-mac.sh photos` → VM `./cutover-vm.sh photos` |
-| **0** | AWS 콘솔 | 오토스케일링 그룹 최소 · 원하는 용량 0 → 대상 그룹에 정상 대상이 없어질 때까지 기다림 (여기부터 멈춤) |
+| **0** | AWS 콘솔 | 오토스케일링 그룹 최소 · 원하는 용량 0 → 대상 그룹에 정상 대상이 없어질 때까지 기다림 (여기부터 멈춤). **DB · Redis 터널이 거쳐 가는 서버는 내리는 대상과 달라야 한다** — 아래 "실제 전환 기록" 참고 |
 | 바로 | Cloudflare | `api` 를 A 레코드 = VM 공인 IP, DNS only(회색 구름) 로 |
 | 바로 | Mac | `./cutover-mac.sh data` (DB 덤프 · 행 수 · Redis 로그인 정보 → VM) |
 | 이어서 | VM | `SKIP_PHOTOS=1 ./cutover-vm.sh final` (복원 · 행 수 대조 · 운영 주소 · 푸시 켬 · 앱 기동) — "끝 (final)" 이 나오면 서비스 재개 |
 | 확인 | Mac | `smoke.py` · `turn-check.py` · `ws-check.py` 를 `https://api.peakpic.app` 으로, 실기기로 로그인 유지 · 미러링 · 푸시 |
 
+실제 전환 기록(2026-12-08 15:04~15:16, 약 11~12분 멈춤): 터널이 오토스케일링 그룹의 앱 서버를 거쳐 가는데 그 그룹을 0 으로 내려 `cutover-mac.sh data` 가 터널을 열지 못했다(리허설은 앱 서버가 켜진 채라 드러나지 않았다). 모니터링 서버는 RDS 보안 그룹에 막혀 대신 쓸 수 없었고, 원하는 용량을 1 로 되돌려 새로 뜬 서버로 이어 갔다. 다음에 같은 일을 한다면 앱의 쓰기를 막는 방법(로드밸런서에서 대상 빼기 등)과 터널 경유 서버를 따로 두고, 리허설도 그 상태로 한다.
+
 되돌리기(문제가 있을 때): Cloudflare `api` 를 원래 CNAME(ALB)으로 → 오토스케일링 그룹 용량을 원래대로. 그 사이 OCI 에 쌓인 데이터는 버린다(새벽이라 거의 없음). VM 의 `.env.before-cutover` · `secrets/application-oci.yml.before-cutover` 가 전환 전 설정이다.
 
 전환 뒤 할 일: main 병합 시 AWS 로 가는 자동 배포(`deploy.yml`)를 끄고 `deploy-oci.yml` 을 기본으로, AWS 알람 · 알람 분석 Lambda 를 대신할 알림, 임시 IAM 정책 3개(`oci-migration-*`) 삭제, VM 의 `~/.oci` API 키 삭제.
+
+## 운영: 알림 · 로그 · 지표
+
+- **알림** `watchdog.sh`(cron 1분): 상태가 바뀔 때만 Discord 로 보낸다. AWS 의 CloudWatch 알람을 대신한다.
+
+  | 보는 것 | 기준 | AWS 때의 알람 |
+  |---|---|---|
+  | 컨테이너(앱 2대 · caddy · mysql · valkey · coturn · prometheus) | 실행 중이 아니거나 unhealthy | 대상 그룹 비정상 · 인스턴스 상태 검사 |
+  | 실제 주소의 준비 상태 | 두 번 연속 200 이 아님 | 대상 그룹 비정상 |
+  | 서버 오류 | 5분간 5xx 가 5건 초과 | 5XX 급증(같은 값) |
+  | 평균 응답 | 5분 평균 1초 초과(요청 30건 이상일 때) | 없었음 |
+  | 차단 회로 | 하나라도 열림 | 로그 지표 CircuitOpened |
+  | 알림 대기열 | 가장 오래된 것이 5분 초과, 또는 1시간 안에 버린 알림이 있음 | 없었음 |
+  | DB 연결 풀 | 기다리는 요청이 5분 평균 1개 초과 | 없었음 |
+  | JVM 힙 | 10분 내내 90% 초과 | 없었음 |
+  | Valkey 메모리 | maxmemory 의 75% 이상 | Redis 메모리(같은 값) |
+  | 디스크 · VM 메모리 | 85% · 92% 이상 | RDS 여유 공간 |
+
+  VM 자체가 꺼지면 이 스크립트도 못 돈다 → 바깥 업타임 감시를 따로 둔다. 알람 원인 AI 분석(Lambda)은 옮기지 않았다.
+- **로그** Loki(14일 보관) + Promtail: Grafana → Explore → Loki 에서 `{service="app-a"} |= "ERROR"`. 자바 예외는 한 건으로 묶인다. 급할 때는 `docker compose logs --since 30m app-a`.
+- **지표** Prometheus(30일) + Grafana: `ssh -L 3000:localhost:3000 …` 뒤 `http://localhost:3000`. 대시보드는 `../monitoring/dashboards`.
+- **사진 수명**: 네컷(`fills/`)은 앱 배치가 7일 뒤 지운다. 버킷 수명 규칙(안전망)은 콘솔에서 `fills/` 접두사에만 건다 — `support/` 에 걸리면 문의 사진이 지워진다.
 
 ## 위험과 받아들인 것
 - VM 1대라 VM 자체가 멈추면 전체가 멈춘다. 대신 DB 백업은 VM 바깥(Object Storage)에 둔다.

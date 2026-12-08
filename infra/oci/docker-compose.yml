@@ -137,6 +137,30 @@ services:
     mem_limit: 256m
     networks: [internal]
 
+  loki:                                     # 로그 저장(14일). Grafana 의 Explore 에서 {service="app-a"} 로 찾는다
+    image: grafana/loki:3.2.1
+    restart: always
+    logging: *logging
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    mem_limit: 384m
+    networks: [internal]
+
+  promtail:                                 # 컨테이너 로그를 읽어 loki 로 보낸다(도커 소켓은 읽기 전용)
+    image: grafana/promtail:3.2.1
+    restart: always
+    logging: *logging
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./loki/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - promtail-positions:/positions
+    mem_limit: 128m
+    networks: [internal]
+
   # 축제 전용 런타임(peakpic-b2b-server). 큰 축제가 있을 때만: docker compose --profile festival up -d festival
   festival:
     image: ${FESTIVAL_IMAGE:-}
@@ -153,6 +177,8 @@ volumes:
   mysql-data:
   prometheus-data:
   grafana-data:
+  loki-data:
+  promtail-positions:
 
 networks:
   internal:
