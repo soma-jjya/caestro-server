@@ -1,0 +1,16 @@
+# OCI VM 안의 지표 수집. 앱 2대는 같은 compose 네트워크에 있어 이름으로 바로 긁는다(AWS 쪽은 ../monitoring/prometheus.yml).
+# 토큰 파일(secrets/metrics_token)은 make-metrics-token.sh 가 만든다. 대시보드가 instance_id 로 나눠 보므로 그 라벨을 붙인다.
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: peakpic-backend
+    metrics_path: /actuator/prometheus
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/metrics_token
+    static_configs:
+      - targets: ["app-a:8080"]
+        labels: { instance_id: app-a }
+      - targets: ["app-b:8080"]
+        labels: { instance_id: app-b }
