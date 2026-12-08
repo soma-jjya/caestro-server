@@ -1,0 +1,32 @@
+# 이 compose(peakpic)의 컨테이너 로그를 Loki 로 보낸다. 서비스 이름(app-a, caddy …)이 service 라벨이 된다.
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+positions:
+  filename: /positions/positions.yaml     # 어디까지 보냈는지(재시작해도 이어서)
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+scrape_configs:
+  - job_name: docker
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 10s
+    relabel_configs:
+      - source_labels: [__meta_docker_container_label_com_docker_compose_project]
+        regex: peakpic
+        action: keep
+      # 관측 도구 자신의 로그는 양이 많고 쓸 일이 드물어 보내지 않는다(필요하면 docker compose logs 로 본다)
+      - source_labels: [__meta_docker_container_label_com_docker_compose_service]
+        regex: loki|promtail|grafana|prometheus
+        action: drop
+      - source_labels: [__meta_docker_container_label_com_docker_compose_service]
+        target_label: service
+    pipeline_stages:
+      # 자바 예외(여러 줄)를 한 건으로 묶는다. 앱 로그는 날짜로 시작한다
+      - match:
+          selector: '{service=~"app-.*"}'
+          stages:
+            - multiline:
+                firstline: '^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}'
+                max_wait_time: 3s
+                max_lines: 300
