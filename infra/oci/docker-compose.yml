@@ -5,9 +5,15 @@
 # 배포: 앱만 한 대씩 교체한다 → ./deploy.sh (app-a 교체·준비 확인 → app-b 교체). mysql·valkey 는 배포 대상이 아니다.
 name: peakpic
 
+# 컨테이너 로그가 디스크를 채우지 않게 서비스마다 20MB × 3개까지만 둔다
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "3" }
+
 x-app: &app
   image: ${APP_IMAGE}                       # arm64 이미지(ghcr 또는 OCI Registry), 태그는 커밋 SHA
   restart: always
+  logging: *logging
   environment:
     # 프로필은 oci 하나만 켠다(prod 를 켜면 AWS Secrets Manager 를 읽으려다 실패한다).
     # 앱 설정 · 비밀값은 secrets/application-oci.yml, 인프라 연결값은 아래 환경 변수(.env 에서 채움)로 준다.
@@ -31,6 +37,10 @@ x-app: &app
     FILL_PUBLIC_BASE_URL: https://${API_HOST:-api-oci.peakpic.app}
     CATALOG_PUBLIC_BASE_URL: https://${API_HOST:-api-oci.peakpic.app}
     SUPPORT_PUBLIC_BASE_URL: https://${API_HOST:-api-oci.peakpic.app}
+    # 카탈로그 그림(프레임 · 배너 · 포즈)의 주소 앞부분. 그림 주소 = 이 값 + /catalog/{id}
+    CATALOG_CDN_BASE_URL: ${CATALOG_CDN_BASE_URL}
+    # 앱에 내려주는 STUN · TURN 주소(이 VM 의 공인 IP 또는 이름). coturn 컨테이너가 3478/udp 로 받는다
+    TURN_HOST: ${TURN_HOST}
   volumes:
     - ./secrets/application-oci.yml:/app/config/application-oci.yml:ro   # 스프링이 작업 폴더의 config/ 를 자동으로 읽는다
     - ./secrets/application-oci.properties:/app/config/application-oci.properties:ro   # Secrets Manager 에 있던 비밀값(secret-to-properties.py 로 만든다)
@@ -50,9 +60,10 @@ services:
   caddy:                                    # HTTPS 종단 + app-a/app-b 로 나눠 줌(AWS ALB 역할)
     image: caddy:2
     restart: always
+    logging: *logging
     ports: ["80:80", "443:443"]
     environment:
-      API_HOST: ${API_HOST:-api-oci.peakpic.app}
+      CADDY_HOSTS: ${CADDY_HOSTS:-${API_HOST:-api-oci.peakpic.app}}   # 전환 뒤에는 운영 주소와 리허설 주소를 같이 받는다
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -65,6 +76,7 @@ services:
   valkey:                                   # Redis 호환. pub/sub · 연결 상태 · Streams · 레이트 리밋
     image: valkey/valkey:8
     restart: always
+    logging: *logging
     command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "everysec",
               "--requirepass", "${VALKEY_PASSWORD}", "--maxmemory", "384mb", "--maxmemory-policy", "noeviction"]
     volumes: [valkey-data:/data]
@@ -76,14 +88,15 @@ services:
     networks: [internal]                    # 포트를 밖으로 열지 않는다
 
   mysql:                                    # 홈 리전에 MySQL HeatWave 무료가 있으면 이 서비스를 빼고 그쪽 주소를 쓴다
-    image: mysql:8.0
+    image: mysql:8.4                        # 운영 RDS 와 같은 8.4(8.4 덤프를 8.0 에 넣는 것은 내려가는 방향이라 피한다)
     restart: always
+    logging: *logging
     environment:
       MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD}"
       MYSQL_DATABASE: peakpic                # 운영 DB 이름과 같게
       MYSQL_USER: peakpic
       MYSQL_PASSWORD: "${MYSQL_PASSWORD}"
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci", "--innodb-buffer-pool-size=768M"]
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--innodb-buffer-pool-size=768M"]
     volumes: [mysql-data:/var/lib/mysql]
     mem_limit: 1536m                        # (24GB: 4g, buffer pool 2G)
     healthcheck:
@@ -94,15 +107,18 @@ services:
   coturn:                                   # 미러링 P2P 가 막힐 때(약 3%) 쓰는 TURN 중계
     image: coturn/coturn:4.6
     restart: always
+    logging: *logging
     network_mode: host                      # UDP 중계 포트 범위 때문에 host 네트워크
-    volumes: [./turnserver.conf:/etc/coturn/turnserver.conf:ro]
+    volumes: [./secrets/turnserver.conf:/etc/coturn/turnserver.conf:ro]   # make-turn-conf.sh 가 만든다(비밀 포함)
     mem_limit: 128m
 
   prometheus:
     image: prom/prometheus:v2.54.1
     restart: always
+    logging: *logging
     volumes:
-      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./secrets/metrics_token:/etc/prometheus/metrics_token:ro   # make-metrics-token.sh 가 만든다
       - prometheus-data:/prometheus
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
     mem_limit: 512m                         # (24GB: 1g)
@@ -111,10 +127,13 @@ services:
   grafana:                                  # 밖에 열지 않고 SSH 터널로만 본다(ssh -L 3000:localhost:3000)
     image: grafana/grafana:11.2.0
     restart: always
+    logging: *logging
     ports: ["127.0.0.1:3000:3000"]
     volumes:
       - grafana-data:/var/lib/grafana
       - ../monitoring/dashboards:/var/lib/grafana/dashboards:ro
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources:ro   # Prometheus 연결 · 대시보드를 켤 때 자동으로 넣는다
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
     mem_limit: 256m
     networks: [internal]
 
@@ -123,6 +142,7 @@ services:
     image: ${FESTIVAL_IMAGE:-}
     profiles: ["festival"]
     restart: always
+    logging: *logging
     env_file: ./secrets/festival.env
     mem_limit: 3g
     networks: [internal]
