@@ -1,6 +1,5 @@
 # OCI A1 VM 1대에 운영 전체를 올리는 구성 초안.
-# 지금 VM 은 1 OCPU · 6GB(오사카 A1 자리 부족으로 작게 시작). 아래 mem_limit 은 6GB 기준이고,
-# 4 OCPU · 24GB 로 키우면 괄호 안 값으로 올린다.
+# VM 은 4 OCPU · 24GB(2026-12-12 에 자리가 나서 2 OCPU · 12GB 에서 키움). 아래 mem_limit 은 24GB 기준이다(합계 약 14GB, 나머지는 OS · 파일 캐시 · 축제 런타임 몫).
 # 실행: cd /opt/peakpic && docker compose up -d   (값은 .env 와 secrets/ 에, 둘 다 커밋 금지)
 # 배포: 앱만 한 대씩 교체한다 → ./deploy.sh (app-a 교체·준비 확인 → app-b 교체). mysql·valkey 는 배포 대상이 아니다.
 name: peakpic
@@ -47,7 +46,7 @@ x-app: &app
   depends_on:
     mysql: { condition: service_healthy }
     valkey: { condition: service_healthy }
-  mem_limit: 1g                             # (24GB: 3g)
+  mem_limit: 3g                             # 힙은 이 값의 60%(Dockerfile 의 MaxRAMPercentage) = 약 1.8GB
   stop_grace_period: 40s                    # 종료 신호 뒤 세션 정리(드레인) 시간
   healthcheck:
     test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health/readiness"]
@@ -78,9 +77,9 @@ services:
     restart: always
     logging: *logging
     command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "everysec",
-              "--requirepass", "${VALKEY_PASSWORD}", "--maxmemory", "384mb", "--maxmemory-policy", "noeviction"]
+              "--requirepass", "${VALKEY_PASSWORD}", "--maxmemory", "1536mb", "--maxmemory-policy", "noeviction"]
     volumes: [valkey-data:/data]
-    mem_limit: 512m                         # (24GB: 2g, maxmemory 1536mb)
+    mem_limit: 2g                           # maxmemory(1536mb) + AOF 다시 쓰기 여유
     healthcheck:
       test: ["CMD-SHELL", "valkey-cli -a \"$$VALKEY_PASSWORD\" ping | grep PONG"]
       interval: 10s
@@ -96,9 +95,9 @@ services:
       MYSQL_DATABASE: peakpic                # 운영 DB 이름과 같게
       MYSQL_USER: peakpic
       MYSQL_PASSWORD: "${MYSQL_PASSWORD}"
-    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--innodb-buffer-pool-size=768M"]
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--innodb-buffer-pool-size=2G"]
     volumes: [mysql-data:/var/lib/mysql]
-    mem_limit: 1536m                        # (24GB: 4g, buffer pool 2G)
+    mem_limit: 4g                           # buffer pool 2G + 연결 · 임시 테이블 여유
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
       interval: 10s
@@ -121,7 +120,7 @@ services:
       - ./secrets/metrics_token:/etc/prometheus/metrics_token:ro   # make-metrics-token.sh 가 만든다
       - prometheus-data:/prometheus
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
-    mem_limit: 512m                         # (24GB: 1g)
+    mem_limit: 1g
     networks: [internal]
 
   grafana:                                  # 밖에 열지 않고 SSH 터널로만 본다(ssh -L 3000:localhost:3000)
