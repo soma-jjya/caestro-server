@@ -5,6 +5,7 @@
   - 게스트 2명 로그인 → 내 정보 → 시그널링(WebSocket) 세션 만들기 · 참여
   - 함께 채우기: 만들기 → 사진 올리기 → 받은 주소로 다시 내려받기(저장소 · 서명 주소) → 지우기
   - 카탈로그(프레임 · 배너 · 포즈) 목록
+  - 포즈 데이터(앱이 peakpic.app/pose 에서 직접 받는 것): 버전 목록 · 목록 · 매칭 데이터 · 그림 한 장
 만든 데이터는 끝에 스스로 지운다. 사람에게 알림이 가는 기능(문의 · B2B 문의)은 부르지 않는다.
 토큰 · 주소의 서명 값은 출력하지 않는다. 필요: Python 3.9+, websockets, Pillow.
 """
@@ -146,6 +147,28 @@ def fill_together(token):
         record('만든 세션 지우기', status in (200, 204), str(status))
 
 
+POSE_BASE = 'https://peakpic.app/pose/assets'   # 앱이 직접 받는 포즈 데이터(API 를 거치지 않는다). 자세한 대조는 pose-assets-check.py
+
+
+def pose_assets():
+    """앱이 서버를 거치지 않고 받는 포즈 데이터가 열리는지: 버전 목록 → 최신 버전의 목록 · 매칭 데이터 → 그림 한 장.
+    2026-12 에 저장소를 옮기며 이 주소가 사라졌는데 API 점검만 있어서 나흘 뒤 문의로 알았다."""
+    status, _, _, versions, ms = call('GET', POSE_BASE + '/versions.json', absolute=True)
+    if not record('포즈 데이터 버전 목록', status == 200 and isinstance(versions, list) and bool(versions), f'{status} · {ms}ms · {versions if status == 200 else ""}'):
+        return
+    v = versions[-1]
+    status, _, _, meta, ms = call('GET', f'{POSE_BASE}/{v}/meta.json', absolute=True)
+    shots = [s for p in (meta or {}).get('poses', []) for s in p.get('shots', [])]
+    if not record('포즈 목록(meta.json)', status == 200 and bool(shots), f'{status} · {ms}ms · {v} · 샷 {len(shots)}개'):
+        return
+    n = meta['num_vectors']
+    status, _, raw, _, _ = call('GET', f'{POSE_BASE}/{v}/index.bin', absolute=True)
+    record('포즈 매칭 데이터(index.bin) 크기', status == 200 and len(raw) == n * 14 * 2 * 2, f'{status} · {len(raw):,}바이트 · 기대 {n * 56:,}')
+    shot = shots[0]
+    status, headers, raw, _, _ = call('GET', f'{POSE_BASE}/{shot.get("src") or v}/thumb/{shot["shot"]}.jpg', absolute=True)
+    record('포즈 그림 한 장(thumb)', status == 200 and len(raw) > 1000 and 'image' in (headers.get('Content-Type') or ''), f'{status} · {len(raw) // 1024}KB')
+
+
 def main():
     print(f'대상: {BASE}\n')
     status, _, _, body, ms = call('GET', '/actuator/health/readiness')
@@ -162,6 +185,7 @@ def main():
             status, _, raw, body, ms = call('GET', path, owner)
             count = len(body) if isinstance(body, list) else len(next((v for v in (body or {}).values() if isinstance(v, list)), [])) if isinstance(body, dict) else 0
             record(name, status == 200, f'{status} · {ms}ms · 항목 {count}개')
+    pose_assets()
     failed = [r for r in results if not r[1]]
     print(f'\n결과: {len(results) - len(failed)}개 통과 · {len(failed)}개 실패 (총 {len(results)}개)')
     sys.exit(1 if failed else 0)
