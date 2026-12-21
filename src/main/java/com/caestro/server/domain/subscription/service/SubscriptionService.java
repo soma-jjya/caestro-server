@@ -83,7 +83,9 @@ public class SubscriptionService {
      */
     @Transactional(readOnly = true)
     public SubscriptionResponse getMySubscription(Long userId) {
-        return subscriptionRepository.findFirstByUserIdOrderByExpiresAtDesc(userId)
+        return subscriptionRepository.findFirstByUserIdAndStatusAndExpiresAtAfterOrderByExpiresAtDescIdDesc(
+                        userId, SubscriptionStatus.ACTIVE, LocalDateTime.now())
+                .or(() -> subscriptionRepository.findFirstByUserIdOrderByExpiresAtDesc(userId))
                 .map(subscription -> SubscriptionResponse.from(subscription, isActive(subscription)))
                 .orElseGet(SubscriptionResponse::none);
     }
