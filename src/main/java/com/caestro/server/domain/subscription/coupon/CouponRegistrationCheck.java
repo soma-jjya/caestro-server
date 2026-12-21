@@ -4,6 +4,7 @@ import com.caestro.server.domain.subscription.enums.SubscriptionStore;
 import com.caestro.server.domain.subscription.service.SubscriptionService;
 import com.caestro.server.domain.user.entity.User;
 import jakarta.persistence.EntityManager;
+import java.time.Instant;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -43,6 +44,7 @@ public class CouponRegistrationCheck {
         var membership = subscriptions.getMySubscription(id);
         var saved = coupons.wallet(id).getFirst();
         if (saved.usedAt() == null || saved.expiresAt() == null || saved.expiresAt() <= saved.usedAt()
+                || saved.expiresAt() != CouponService.expiresAt(Instant.ofEpochMilli(saved.usedAt()), pass.period()).toEpochMilli()
                 || !membership.active() || membership.store() != SubscriptionStore.COUPON
                 || !Boolean.FALSE.equals(membership.autoRenewing())
                 || !pass.period().equals(membership.basePlanId()) || !subscriptions.isActivePremium(id)) {
