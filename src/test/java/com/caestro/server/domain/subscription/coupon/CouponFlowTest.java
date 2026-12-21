@@ -62,7 +62,7 @@ class CouponFlowTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"weekly", "monthly"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"weekly", "monthly", "quarterly", "half_yearly"})
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
     void checkRollsBackAndLeavesLastSeatForTheCustomer(String period) throws Exception {
         String code = UUID.randomUUID().toString().substring(0, 16);

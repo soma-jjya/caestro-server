@@ -1,5 +1,5 @@
 -- MySQL schema for the two new entities. Check ddl-auto before applying.
--- subscriptions.store is already VARCHAR(20) and now accepts COUPON.
+-- The OCI preparation step also checks the subscriptions.store VARCHAR allowlist.
 CREATE TABLE IF NOT EXISTS pro_coupons (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     code VARCHAR(32) NOT NULL UNIQUE,
