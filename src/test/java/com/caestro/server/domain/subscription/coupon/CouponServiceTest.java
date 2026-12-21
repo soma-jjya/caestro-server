@@ -63,6 +63,30 @@ class CouponServiceTest {
         assertThat(coupons.wallet(id).getFirst().usedAt()).isNull();
         assertThat(coupons.edit(c.id(),true,2).activated()).isOne();
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"monthly,1","quarterly,3","half_yearly,6"})
+    void grantsCalendarMonthsOnce(String period, int months) {
+        Long uid = user(false);
+        var pass = coupons.claim(uid, create(period, 1).code());
+        var used = coupons.activate(uid, pass.id());
+        var start = Instant.ofEpochMilli(used.usedAt()).atZone(ZoneId.of("Asia/Seoul"));
+        assertThat(used.expiresAt()).isEqualTo(start.plusMonths(months).toInstant().toEpochMilli());
+        assertThat(coupons.activate(uid, pass.id()).expiresAt()).isEqualTo(used.expiresAt());
+        var membership = pro.getMySubscription(uid);
+        assertThat(membership.basePlanId()).isEqualTo(period);
+        assertThat(membership.autoRenewing()).isFalse();
+    }
+
+    @Test void clampsToMonthEndInKoreaAndRejectsUnknownTerms() {
+        // Aug 31, 00:30 KST => Feb 29, 00:30 KST in a leap year.
+        assertThat(CouponService.expiresAt(Instant.parse("2023-08-30T15:30:00Z"), "half_yearly"))
+                .isEqualTo(Instant.parse("2024-02-28T15:30:00Z"));
+        assertThat(CouponService.expiresAt(Instant.parse("2026-11-30T00:00:00Z"), "quarterly"))
+                .isEqualTo(Instant.parse("2027-02-28T00:00:00Z"));
+        assertThatThrownBy(() -> create("annual", 1)).isInstanceOf(CouponService.Rejected.class);
+        assertThatThrownBy(() -> create(null, 1)).isInstanceOf(CouponService.Rejected.class);
+    }
+
     @Test void onlyOneClaimForLastSeat() throws Exception {
         var c=create("monthly",1);
         var start=new CyclicBarrier(2);

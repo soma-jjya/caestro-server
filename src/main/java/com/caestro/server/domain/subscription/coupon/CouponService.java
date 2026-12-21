@@ -16,6 +16,17 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class CouponService {
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    private static final Map<String, Period> TERMS = Map.of(
+            "weekly", Period.ofWeeks(1), "monthly", Period.ofMonths(1),
+            "quarterly", Period.ofMonths(3), "half_yearly", Period.ofMonths(6));
+
+    static Instant expiresAt(Instant start, String period) {
+        Period term = TERMS.get(period);
+        if (term == null) throw new Rejected(HttpStatus.BAD_REQUEST, "지원하지 않는 이용 기간입니다.");
+        return start.atZone(SEOUL).plus(term).toInstant();
+    }
+
     private final EntityManager db;
     private final SubscriptionRepository subscriptions;
     private final Clock clock;
@@ -53,7 +64,7 @@ public class CouponService {
         String code = normalize(req.code());
         Instant start = req.opensAt() == null ? clock.instant() : req.opensAt();
         if (req.label() == null || req.label().isBlank() || req.label().length() > 60
-                || !("weekly".equals(req.period()) || "monthly".equals(req.period()))
+                || req.period() == null || !TERMS.containsKey(req.period())
                 || req.capacity() < 1 || req.capacity() > 100000
                 || req.closesAt() == null || !req.closesAt().isAfter(start) || !req.closesAt().isAfter(clock.instant()))
             throw new Rejected(HttpStatus.BAD_REQUEST, "이름, 기간, 인원, 등록 기한을 확인해 주세요.");
@@ -137,9 +148,8 @@ public class CouponService {
         LocalDateTime start = LocalDateTime.ofInstant(now, clock.getZone());
         if (subscriptions.existsByUserIdAndStatusAndExpiresAtAfter(id, SubscriptionStatus.ACTIVE, start))
             throw new Rejected(HttpStatus.CONFLICT, "현재 Pro 이용 기간이 끝나면 사용할 수 있습니다.");
-        ZonedDateTime local = now.atZone(ZoneId.of("Asia/Seoul"));
         pass.usedAt = now;
-        pass.expiresAt = ("weekly".equals(c.periodId) ? local.plusWeeks(1) : local.plusMonths(1)).toInstant();
+        pass.expiresAt = expiresAt(now, c.periodId);
         c.activated++;
         subscriptions.save(Subscription.builder().user(owner).store(SubscriptionStore.COUPON)
                 .plan(SubscriptionPlan.PREMIUM).status(SubscriptionStatus.ACTIVE)
