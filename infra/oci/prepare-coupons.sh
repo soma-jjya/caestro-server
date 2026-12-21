@@ -2,7 +2,7 @@
 # Run on the OCI host from /opt/peakpic/oci. The here document contains only coupon table DDL.
 set -euo pipefail
 query() {
-  docker compose exec -T mysql sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -rBN peakpic'
+  docker compose exec -T mysql sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql --default-character-set=utf8mb4 -uroot -rBN peakpic'
 }
 count_tables() {
   query <<<"SELECT COUNT(*) FROM information_schema.tables
@@ -24,7 +24,9 @@ if not rows:
 if len(rows) != 1:
     sys.exit("Multiple store checks. Review before rollout.")
 name, clause, enforced = rows[0].split("\t")
-clause = clause.replace(chr(92) + chr(39), chr(39)).replace("_utf8mb4", "").replace(chr(96), "")
+# SHOW metadata preserves the client charset used when the CHECK was created.
+clause = clause.replace(chr(92) + chr(39), chr(39)).replace(chr(96), "")
+clause = re.sub(r"_(?:utf8mb4|latin1)(?=\x27)", "", clause)
 clause = re.sub(r"\s+", "", clause)
 match = re.fullmatch(r"\(storein\(([A-Z_,\x27]+)\)\)", clause)
 if not match or enforced != "YES":
