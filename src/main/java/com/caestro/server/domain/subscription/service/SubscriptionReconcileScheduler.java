@@ -107,7 +107,7 @@ public class SubscriptionReconcileScheduler {
         return switch (row.getStore()) {
             case GOOGLE_PLAY -> googlePlay.configured() ? googlePlay.refresh(row.getPurchaseToken()) : SubscriptionRefresh.SKIPPED;
             case APP_STORE -> appStore.configured() ? appStore.refresh(row.getPurchaseToken()) : SubscriptionRefresh.SKIPPED;
-            case MANUAL -> SubscriptionRefresh.SKIPPED;
+            case MANUAL, COUPON -> SubscriptionRefresh.SKIPPED;
         };
     }
 }

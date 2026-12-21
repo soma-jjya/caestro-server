@@ -18,6 +18,9 @@ public interface SubscriptionRepository extends JpaRepository<Subscription, Long
     /**
      * 사용자의 가장 최근(만료일 기준) 구독을 조회한다. (GET /subscriptions/me 용)
      */
+    Optional<Subscription> findFirstByUserIdAndStatusAndExpiresAtAfterOrderByExpiresAtDescIdDesc(
+            Long userId, SubscriptionStatus status, LocalDateTime now);
+
     Optional<Subscription> findFirstByUserIdOrderByExpiresAtDesc(Long userId);
 
     /**

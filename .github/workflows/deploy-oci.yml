@@ -67,6 +67,18 @@ jobs:
           TAG: ${{ steps.tag.outputs.sha }}
         run: docker save "$IMAGE:$TAG" | gzip | ssh -i ~/.ssh/deploy "ubuntu@$OCI_HOST" 'gunzip | docker load'
 
+      - name: Back up before installing the coupon tables
+        if: hashFiles('infra/oci/prepare-coupons.sh') != ''
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+        run: |
+          {
+            cat infra/oci/prepare-coupons.sh
+            echo "prepare_coupons <<'COUPON_SCHEMA'"
+            cat contracts/sql/pro-coupons.sql
+            echo COUPON_SCHEMA
+          } | ssh -i ~/.ssh/deploy "ubuntu@$OCI_HOST" "cd $REMOTE_DIR && bash -s"
+
       - name: Roll the app one at a time
         env:
           OCI_HOST: ${{ secrets.OCI_HOST }}
