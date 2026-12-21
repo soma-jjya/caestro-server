@@ -13,12 +13,17 @@ public record SubscriptionResponse(
         LocalDateTime startedAt,
         LocalDateTime expiresAt,
         LocalDateTime createdAt,
-        // 스토어 결제(GOOGLE_PLAY)일 때만 채워진다. 수동 부여(MANUAL)·이력 없음은 null
+        // 결제 스토어 또는 쿠폰 등 이용권의 출처. 이력이 없으면 null.
         SubscriptionStore store,
         String basePlanId,
         Boolean autoRenewing,
         String storeState
 ) {
+
+    @com.fasterxml.jackson.annotation.JsonProperty("couponWalletAvailable")
+    public boolean couponWalletAvailable() {
+        return true;
+    }
 
     /**
      * 구독 엔티티를 응답 DTO로 변환한다.
