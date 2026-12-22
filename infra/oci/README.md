@@ -116,6 +116,9 @@ AI·SW 마에스트로 AWS 지원 종료에 맞춰 운영을 OCI Always Free 로
   VM 자체가 꺼지면 이 스크립트도 못 돈다 → 바깥 업타임 감시를 따로 둔다. 알람 원인 AI 분석(Lambda)은 옮기지 않았다.
 - **로그** Loki(14일 보관) + Promtail: Grafana → Explore → Loki 에서 `{service="app-a"} |= "ERROR"`. 자바 예외는 한 건으로 묶인다. 급할 때는 `docker compose logs --since 30m app-a`.
 - **지표** Prometheus(30일) + Grafana: `ssh -L 3000:localhost:3000 …` 뒤 `http://localhost:3000`. 대시보드는 `../monitoring/dashboards`.
+- **포즈 데이터**: 앱(Android · iOS)과 함께 채우기 웹은 포즈 목록 · 매칭 데이터 · 그림을 API 가 아니라 `https://peakpic.app/pose/assets/…` 에서 직접 받는다. 원본은 공개 버킷 `peakpic-pose-assets` 의 `assets/` 아래이고, peakpic.app 의 Worker 가 그대로 전달한다(저장소를 옮겨도 Worker 만 바꾸면 되게). 올리기 `upload-pose-assets.sh`, 빠진 파일 · 크기 대조 `pose-assets-check.py`, 매번 보는 것은 `smoke.py`. 올리는 사람은 이 버킷만 쓰는 전용 키(OCI 그룹 `pose-uploaders`)를 쓴다.
+  - 2026-12-13~: AWS 를 끄면서 이 데이터(CloudFront `/assets/*`)가 사라져 포즈 추천이 전부 멈췄다. 이전 목록을 서버 설정으로만 만들어 앱에 박힌 주소를 놓쳤고, 점검도 API 만 봐서 12-16 고객 문의로 알았다. 원본 백업이 없어 팀원이 가진 사진으로 다시 만들었다(v012 · v013, 그림 12,750개). **옮기거나 끄기 전에: 클라이언트 코드에 박힌 주소를 찾고, CDN 에 남은 요청이 있는지 본다.**
+- **DB 의 CHECK 제약**: 표가 처음 만들어질 때의 enum 값으로 굳어 있어, 코드에 값을 더해도 따라오지 않는다(`ddl-auto` 가 고치지 않는다). `subscriptions.store` 가 `APP_STORE` 를 받지 않아 iOS 구독 저장이 전부 500 이었고 2026-12-19 에 손으로 고쳤다(`ALTER TABLE … DROP CHECK … ADD CONSTRAINT …`). enum 에 값을 더하는 변경은 운영 DB 의 제약도 같이 고친다.
 - **사진 수명**: 네컷(`fills/`)은 앱 배치가 7일 뒤 지운다. 버킷 수명 규칙(안전망)은 콘솔에서 `fills/` 접두사에만 건다 — `support/` 에 걸리면 문의 사진이 지워진다.
 
 ## 위험과 받아들인 것
