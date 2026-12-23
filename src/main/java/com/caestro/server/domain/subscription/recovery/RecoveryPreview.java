@@ -4,6 +4,7 @@ import com.caestro.server.domain.subscription.appstore.AppStoreServerApi;
 import com.caestro.server.domain.subscription.appstore.AppStoreSubscription;
 import com.caestro.server.domain.subscription.appstore.AppStoreUnavailableException;
 import com.caestro.server.domain.subscription.enums.SubscriptionStore;
+import com.caestro.server.domain.subscription.entity.RecoveryRenewal;
 import jakarta.persistence.EntityManager;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
@@ -38,7 +39,15 @@ public class RecoveryPreview {
 
     public record Report(long enrolled, long reserved, long opened, long active, List<Candidate> candidates) {}
     public record Candidate(long userId, String store, String plan, Boolean renews,
-                            Long expiresAt, Integer days, Long proposedEnd, String check) {}
+                            Long expiresAt, Integer days, Long proposedEnd, String check,
+                            String operation, Long originalEnd, Long effectiveEnd) {
+        Candidate withRecord(RecoveryRenewal record) {
+            if (record == null) return this;
+            // Do not show a second proposed extension after a request, including timeouts.
+            return new Candidate(userId, store, plan, renews, expiresAt, record.daysRequested(),
+                    null, check, record.result(), record.previousEndMs(), record.effectiveEndMs());
+        }
+    }
 
     @GetMapping("/admin/ops/recovery-month")
     public ResponseEntity<Report> read() {
@@ -49,12 +58,14 @@ public class RecoveryPreview {
                 from RecoveryMonth m
                 """, Object[].class).setParameter("now", now).getSingleResult();
         List<Object[]> reserved = db.createQuery("""
-                select m.userId, s.store, s.basePlanId, s.purchaseToken, s.productId, s.autoRenewing, s.expiresAt
+                select m.userId, s.store, s.basePlanId, s.purchaseToken, s.productId, s.autoRenewing, s.expiresAt, a
                 from RecoveryMonth m join Subscription s on s.id = m.storeSubscriptionId
-                join s.user u where m.userId = u.id and u.deletedAt is null order by s.expiresAt
+                join s.user u left join RecoveryRenewal a on a.userId = m.userId
+                where m.userId = u.id and u.deletedAt is null order by s.expiresAt
                 """, Object[].class).getResultList();
         var candidates = reserved.stream().map(row -> check((Long) row[0], (SubscriptionStore) row[1], (String) row[2],
-                (String) row[3], (String) row[4], (Boolean) row[5], (LocalDateTime) row[6])).toList();
+                (String) row[3], (String) row[4], (Boolean) row[5], (LocalDateTime) row[6])
+                .withRecord((RecoveryRenewal) row[7])).toList();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Report(
                 ((Number) stats[0]).longValue(), ((Number) stats[1]).longValue(),
                 ((Number) stats[2]).longValue(), ((Number) stats[3]).longValue(), candidates));
@@ -94,6 +105,6 @@ public class RecoveryPreview {
         Instant proposed = "PAID_ACTIVE".equals(result) ? until.atZone(SEOUL).plusMonths(1).toInstant() : null;
         return new Candidate(id, source.name(), plan, renews, until == null ? null : until.toEpochMilli(),
                 proposed == null ? null : Math.toIntExact(ChronoUnit.DAYS.between(until, proposed)),
-                proposed == null ? null : proposed.toEpochMilli(), result);
+                proposed == null ? null : proposed.toEpochMilli(), result, null, null, null);
     }
 }

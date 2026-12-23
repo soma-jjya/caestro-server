@@ -174,6 +174,17 @@ class RecoveryMonthTest {
                 .andExpect(jsonPath("$.candidates[0].userId").value(id))
                 .andReturn().getResponse().getContentAsString();
         assertThat(body).doesNotContain("sensitive-preview-fixture", "purchaseToken", "nickname");
+        sql.update("""
+                insert into pose_recovery_renewal (user_id, request_id, submitted_at_ms, previous_end_ms,
+                    days_requested, effective_end_ms, result) values (?,?,?,?,?,?,?)
+                """, id, "private-request-id", 1L, 1000L, 30, 2592001000L, "EXTENDED");
+        var audited = mvc.perform(get(path).header("X-Studio-Key","coupon-flow-test")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.candidates[0].operation").value("EXTENDED"))
+                .andExpect(jsonPath("$.candidates[0].effectiveEnd").value(2592001000L))
+                .andExpect(jsonPath("$.candidates[0].proposedEnd").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(audited).doesNotContain("private-request-id","sensitive-preview-fixture");
+
         assertThat(service.open(id).expiresAt()).isNull();
     }
 }
