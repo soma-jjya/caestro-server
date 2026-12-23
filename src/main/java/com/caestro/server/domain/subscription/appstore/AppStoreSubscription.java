@@ -31,8 +31,19 @@ public record AppStoreSubscription(
         Instant revocationDate,
         String appAccountToken,
         Boolean autoRenewing,
-        String environment
+        String environment,
+        Billing billing
 ) {
+    /** Historical records may omit price information. Never infer payment from an active status. */
+    public record Billing(Long price, String discountType, String ownership) {}
+
+    public AppStoreSubscription(int status, String originalTransactionId, String transactionId, String productId,
+                                String bundleId, Instant originalPurchaseDate, Instant expiresDate, Instant revocationDate,
+                                String appAccountToken, Boolean autoRenewing, String environment) {
+        this(status, originalTransactionId, transactionId, productId, bundleId, originalPurchaseDate, expiresDate,
+                revocationDate, appAccountToken, autoRenewing, environment, null);
+    }
+
 
     public static final int STATUS_ACTIVE = 1;
     public static final int STATUS_EXPIRED = 2;
@@ -89,7 +100,10 @@ public record AppStoreSubscription(
                         millis(transaction, "revocationDate"),
                         textOr(transaction, "appAccountToken", null),
                         renewal == null || !renewal.has("autoRenewStatus") ? null : renewal.path("autoRenewStatus").asInt() == 1,
-                        textOr(transaction, "environment", response.path("environment").asText(null))
+                        textOr(transaction, "environment", response.path("environment").asText(null)),
+                        new Billing(transaction.path("price").isIntegralNumber() ? transaction.path("price").longValue() : null,
+                                textOr(transaction, "offerDiscountType", null),
+                                textOr(transaction, "inAppOwnershipType", null))
                 );
                 if (best == null || later(candidate.expiresDate, best.expiresDate)) {
                     best = candidate;

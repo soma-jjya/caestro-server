@@ -94,12 +94,13 @@ public class SubscriptionService {
      * 사용자가 현재 활성 프리미엄 구독자인지 판별한다. (구독 상태 가드/일일 한도 우회 등에서 재사용)
      *
      * @param userId 확인할 사용자 ID
-     * @return status=ACTIVE 이고 만료 시각이 현재 이후이면 true
+     * @return 현재 구독 또는 서비스 복구 무료 이용 기간에 해당하면 true
      */
     @Transactional(readOnly = true)
     public boolean isActivePremium(Long userId) {
         return subscriptionRepository.existsByUserIdAndStatusAndExpiresAtAfter(
-                userId, SubscriptionStatus.ACTIVE, LocalDateTime.now());
+                userId, SubscriptionStatus.ACTIVE, LocalDateTime.now())
+                || subscriptionRepository.hasRecoveryAccess(userId, System.currentTimeMillis());
     }
 
     /**

@@ -28,6 +28,14 @@ public interface SubscriptionRepository extends JpaRepository<Subscription, Long
      */
     boolean existsByUserIdAndStatusAndExpiresAtAfter(Long userId, SubscriptionStatus status, LocalDateTime now);
 
+    /** Feature access only. Store verification, billing and ops lists still use real subscriptions. */
+    @Query("""
+            select (count(m) > 0) from RecoveryMonth m
+            where m.userId = :userId and m.storeSubscriptionId is null
+              and m.openedAtMs <= :now and m.endsAtMs > :now
+            """)
+    boolean hasRecoveryAccess(@Param("userId") Long userId, @Param("now") long now);
+
     /**
      * 스토어 구매 토큰으로 구독을 찾는다. (Google Play 확인·실시간 알림 용)
      */
