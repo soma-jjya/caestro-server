@@ -89,6 +89,9 @@ jobs:
             echo "prepare_recovery_month <<'MONTH_SCHEMA'"
             cat contracts/sql/pose-recovery-month.sql
             echo MONTH_SCHEMA
+            echo "prepare_recovery_renewal <<'RENEWAL_SCHEMA'"
+            cat contracts/sql/pose-recovery-renewal.sql
+            echo RENEWAL_SCHEMA
           } | ssh -i ~/.ssh/deploy "ubuntu@$OCI_HOST" "cd $REMOTE_DIR && bash -s"
 
       - name: Roll the app one at a time

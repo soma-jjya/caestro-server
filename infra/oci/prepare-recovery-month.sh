@@ -19,3 +19,14 @@ prepare_recovery_month() {
       COUNT(store_subscription_id), ' store reservations, ', COUNT(opened_at_ms), ' opened, ',
       COUNT(ends_at_ms), ' dated') FROM pose_recovery_month;"
 }
+
+prepare_recovery_renewal() {
+  local present
+  present=$(recovery_query <<<"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+    AND table_name='pose_recovery_renewal' AND engine='InnoDB';")
+  if [[ "$present" == 0 ]]; then
+    KEEP_DAYS=36500 bash ./backup-db.sh </dev/null
+    recovery_query
+  fi
+  recovery_query <<<"SELECT CONCAT('Store recovery records: ', COUNT(*)) FROM pose_recovery_renewal;"
+}
