@@ -146,7 +146,8 @@ public class CouponService {
         db.refresh(c, LockModeType.PESSIMISTIC_WRITE);
         Instant now = clock.instant();
         LocalDateTime start = LocalDateTime.ofInstant(now, clock.getZone());
-        if (subscriptions.existsByUserIdAndStatusAndExpiresAtAfter(id, SubscriptionStatus.ACTIVE, start))
+        if (subscriptions.existsByUserIdAndStatusAndExpiresAtAfter(id, SubscriptionStatus.ACTIVE, start)
+                || subscriptions.hasRecoveryAccess(id, now.toEpochMilli()))
             throw new Rejected(HttpStatus.CONFLICT, "현재 Pro 이용 기간이 끝나면 사용할 수 있습니다.");
         pass.usedAt = now;
         pass.expiresAt = expiresAt(now, c.periodId);
